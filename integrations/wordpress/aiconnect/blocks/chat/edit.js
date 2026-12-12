@@ -48,8 +48,10 @@
       }),
       el(ToggleControl, {
         label: __('Keep the conversation from page to page', 'aiconnect'),
-        help: __('The chat takes it back on each page the visitor opens, until they close the tab or start a new chat.',
-          'aiconnect'),
+        help: __(
+          'Each page takes it back until a new chat or the tab closes. A reopened tab keeps it. Users keep their own.',
+          'aiconnect',
+        ),
         checked: attributes.persist,
         onChange: update('persist'),
         __nextHasNoMarginBottom: true,

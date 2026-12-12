@@ -1,13 +1,14 @@
 // A conversation kept for the rest of the tab's visit: what is kept of its turns and transcript, the size it keeps
-// to, how it reads back, and a tab storage that is blocked, full or holds what this format did not write.
+// to and what that costs, the pairing of turns and exchanges, the account it belongs to, how it reads back, the chats
+// a forget starts over, and a tab storage that is blocked, full or holds what this format did not write.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChatMessage } from '@tensorpass/aiconnect';
 import type { PreparedAttachment } from '@tensorpass/aiconnect/attachments';
 import {
-  claimConversation, conversationKey, forgetSaved, keepOpen, keptConversation, readConversation, reopens, storedText,
-  tabStorage, writeConversation,
+  belongsTo, claimConversation, conversationKey, forgetConversation, forgetSaved, keepOpen, keptConversation,
+  readConversation, reopens, storedText, tabStorage, writeConversation,
 } from './savedConversation.ts';
 import type { SavedConversation } from './savedConversation.ts';
 import type { ChatTurn } from './useAiChat.ts';
@@ -62,7 +63,6 @@ test('a kept conversation keeps each file\'s name and size without its data, and
       role: 'tool', toolCallId: 'c1', name: 'cover', content: [{ type: 'image', url: 'data:image/png;base64,iVBO' }],
     }, { role: 'assistant', content: 'It is Piranesi.' }],
     busy: false,
-    failed: false,
   });
   assert.deepEqual(kept.turns[0].attachments, [
     { name: 'cover.png', size: 48_000, kind: 'image', bytes: 9_000, part: { type: 'image', url: '' } },
@@ -79,12 +79,13 @@ test('a kept conversation keeps each file\'s name and size without its data, and
   assert.doesNotMatch(JSON.stringify(kept), /base64/);
 });
 
-test('a failed last turn stays out, and an answer still streaming as the page goes is kept as stopped', () => {
-  const turns = [turn('Which book first?', 'Try Piranesi.'), turn('And next?', '')];
-  const failed = keptConversation({ turns, transcript: [system], busy: false, failed: true });
+test('a failed turn stays out, and an answer still streaming as the page goes is kept as stopped', () => {
+  const turns = [{ ...turn('Is it out?', 'It came'), failed: true }, turn('Which book first?', 'Try Piranesi.'),
+    { ...turn('And next?', ''), failed: true }];
+  const failed = keptConversation({ turns, transcript: [system], busy: false });
   assert.deepEqual(failed.turns.map(({ question }) => question), ['Which book first?']);
-  const streaming = keptConversation({ turns: [turns[0], turn('And next?', 'Maybe Circe')], transcript: [system],
-    busy: true, failed: false });
+  const streaming = keptConversation({ turns: [turns[1], turn('And next?', 'Maybe Circe')], transcript: [system],
+    busy: true });
   assert.deepEqual(streaming.turns.map(({ answer, stopped }) => ({ answer, stopped })), [
     { answer: 'Try Piranesi.', stopped: undefined },
     { answer: 'Maybe Circe', stopped: true },
@@ -97,6 +98,7 @@ test('past the limit the oldest exchanges give way, down to none, and a limit to
     turns: [turn('First?', long), turn('Second?', long), turn('Third?', 'Short.')],
     transcript: [...exchange('First?', long), ...exchange('Second?', long), ...exchange('Third?', 'Short.')],
     open: true,
+    account: null,
   };
   const fitted = JSON.parse(storedText(conversation, 1_000)!) as SavedConversation;
   assert.deepEqual(fitted.turns.map(({ question }) => question), ['Second?', 'Third?']);
@@ -110,6 +112,7 @@ test('a kept conversation reads back as it was written, and forgetting it leaves
   const storage = mapStorage();
   const conversation: SavedConversation = {
     turns: [turn('Which book?', 'Try Piranesi.')], transcript: exchange('Which book?', 'Try Piranesi.'), open: false,
+    account: 'openrouter',
   };
   writeConversation('shop', conversation, storage);
   assert.deepEqual([...storage.values.keys()], ['aiconnect:chat:shop']);
@@ -121,8 +124,9 @@ test('a kept conversation reads back as it was written, and forgetting it leaves
 
 test('a conversation another format wrote, or that does not parse, is forgotten', () => {
   const storage = mapStorage();
-  for (const text of ['{"format":2,"turns":[],"transcript":[],"open":false}', '{"format":1,', '[]',
-    '{"format":1,"turns":[{"question":1}],"transcript":[],"open":false}']) {
+  for (const text of ['{"format":2,"account":null,"turns":[],"transcript":[],"open":false}', '{"format":1,', '[]',
+    '{"format":1,"account":null,"turns":[{"question":1}],"transcript":[],"open":false}',
+    '{"format":1,"turns":[],"transcript":[],"open":false}']) {
     storage.setItem(conversationKey('shop'), text);
     assert.equal(readConversation('shop', storage), null, text);
     assert.equal(storage.values.size, 0, text);
@@ -131,7 +135,7 @@ test('a conversation another format wrote, or that does not parse, is forgotten'
 
 test('a storage the browser refuses, a blocked one and a server render leave the conversation to the page', () => {
   const conversation: SavedConversation = { turns: [turn('Which book?', 'Try Piranesi.')], transcript: [],
-    open: false };
+    open: false, account: null };
   assert.doesNotThrow(() => writeConversation('shop', conversation, refusingStorage()));
   assert.equal(readConversation('shop', refusingStorage()), null);
   assert.doesNotThrow(() => keepOpen('shop', true, null));
@@ -154,13 +158,14 @@ test('whether the module is open is kept beside the conversation, and an empty c
   const storage = mapStorage();
   const conversation: SavedConversation = {
     turns: [turn('Which book?', 'Try Piranesi.')], transcript: exchange('Which book?', 'Try Piranesi.'), open: false,
+    account: 'tensorpass',
   };
   writeConversation('shop', conversation, storage);
   keepOpen('shop', true, storage);
   assert.deepEqual(readConversation('shop', storage), { ...conversation, open: true });
   forgetSaved('shop', storage);
   keepOpen('shop', true, storage);
-  assert.deepEqual(readConversation('shop', storage), { turns: [], transcript: [], open: true });
+  assert.deepEqual(readConversation('shop', storage), { turns: [], transcript: [], open: true, account: null });
   keepOpen('shop', false, storage);
   assert.equal(storage.values.size, 0);
 });
@@ -171,16 +176,17 @@ test('past the limit a stopped turn, which the transcript lacks, goes without ta
     turns: [{ ...turn('Stopped?', long), stopped: true }, turn('Second?', long), turn('Third?', 'Short.')],
     transcript: [...exchange('Second?', long), ...exchange('Third?', 'Short.')],
     open: false,
+    account: null,
   };
-  const fitted = JSON.parse(storedText(conversation, 900)!) as SavedConversation;
+  const fitted = JSON.parse(storedText(conversation, 950)!) as SavedConversation;
   assert.deepEqual(fitted.turns.map(({ question }) => question), ['Second?', 'Third?']);
   assert.deepEqual(fitted.transcript.map(({ content }) => content), ['Second?', long, 'Third?', 'Short.']);
 });
 
 test('a write the storage refuses leaves no earlier conversation for the next page to take back', () => {
   const storage = mapStorage();
-  writeConversation('shop', { turns: [turn('First?', 'One.')], transcript: exchange('First?', 'One.'), open: false },
-    storage);
+  writeConversation('shop', { turns: [turn('First?', 'One.')], transcript: exchange('First?', 'One.'), open: false,
+    account: null }, storage);
   const full: Storage = { ...storage, setItem: () => {
     throw new DOMException('The storage is full', 'QuotaExceededError');
   }, removeItem: storage.removeItem };
@@ -188,6 +194,7 @@ test('a write the storage refuses leaves no earlier conversation for the next pa
     turns: [turn('First?', 'One.'), turn('Second?', 'Two.')],
     transcript: [...exchange('First?', 'One.'), ...exchange('Second?', 'Two.')],
     open: false,
+    account: null,
   }, full);
   assert.equal(storage.values.size, 0);
 });
@@ -215,4 +222,100 @@ test('a module opens again only when the visitor left it open and it does not co
   assert.equal(reopens('shop', true, storage), false, 'a phone, or the full page mode');
   keepOpen('shop', false, storage);
   assert.equal(reopens('shop', false, storage), false);
+});
+
+// A conversation of `count` exchanges, each a question with a tool call, its result and an answer.
+function longConversation(count: number, question: (index: number) => string, result: string): SavedConversation {
+  const turns: ChatTurn[] = [];
+  const transcript: ChatMessage[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const call = { id: `c${index}`, name: 'search_books', arguments: {} };
+    turns.push({ question: question(index), answer: `Answer ${index}.`, tools: [{ call, result }] });
+    transcript.push({ role: 'user', content: question(index) }, { role: 'assistant', content: '', toolCalls: [call] },
+      { role: 'tool', toolCallId: call.id, name: call.name, content: result },
+      { role: 'assistant', content: `Answer ${index}.` });
+  }
+  return { turns, transcript, open: false, account: null };
+}
+
+test('the newest exchanges that fit are kept, written as JSON.stringify writes them, with no room for one more', () => {
+  const conversation = longConversation(40, (index) => `Question ${index}?`, 'r'.repeat(500));
+  for (const limit of [200, 3_000, 7_777, 20_000, 200_000]) {
+    const text = storedText(conversation, limit)!;
+    const kept = JSON.parse(text) as SavedConversation & { format: number };
+    assert.ok(text.length <= limit, `${limit}`);
+    assert.equal(text, JSON.stringify(kept));
+    const from = conversation.turns.length - kept.turns.length;
+    assert.deepEqual(kept.turns, conversation.turns.slice(from));
+    assert.deepEqual(kept.transcript, conversation.transcript.slice(from * 4));
+    const oneMore = { format: 1, account: null, open: false, turns: conversation.turns.slice(from - 1),
+      transcript: conversation.transcript.slice((from - 1) * 4) };
+    assert.ok(from === 0 || JSON.stringify(oneMore).length > limit, `${limit}`);
+  }
+});
+
+test('a conversation far past the limit serializes each kept turn and message once, and none older', (t) => {
+  const conversation = longConversation(4_000, (index) => `Question ${index}?`, 'r'.repeat(4_000));
+  const stringify = t.mock.method(JSON, 'stringify');
+  const text = storedText(conversation)!;
+  const kept = JSON.parse(text) as SavedConversation;
+  assert.ok(kept.turns.length > 100 && kept.turns.length < 200, `${kept.turns.length}`);
+  // One call per kept turn and per kept message, the one turn that did not fit with its four messages, and the
+  // record's own fields, written twice.
+  assert.ok(stringify.mock.callCount() <= kept.turns.length * 5 + 5 + 2, `${stringify.mock.callCount()}`);
+});
+
+test('a question asked twice pairs each turn with its own exchange, so the size keeps as many turns as fit', () => {
+  const question = (index: number) => (index === 0 || index === 95 ? 'yes' : `Question ${index}?`);
+  const repeated = longConversation(100, question, 'r'.repeat(3_000));
+  const kept = JSON.parse(storedText(repeated, 100_000)!) as SavedConversation;
+  const distinct = longConversation(100, (index) => (index === 0 ? 'yes' : question(index)), 'r'.repeat(3_000));
+  assert.ok(kept.turns.length > 10, `${kept.turns.length} turns kept`);
+  assert.equal(kept.turns.length, (JSON.parse(storedText(distinct, 100_000)!) as SavedConversation).turns.length);
+  const asked = kept.transcript.filter(({ role }) => role === 'user').map(({ content }) => content);
+  assert.deepEqual(asked, kept.turns.map(({ question }) => question));
+});
+
+test('turns stopped, failed or whose question the guard stopped take no exchange, a stopped answer one', () => {
+  const answered = turn('Kept?', 'Yes.');
+  const conversation: SavedConversation = {
+    turns: [turn('First?', 'One.'), { ...turn('Stopped?', 'Hal'), stopped: true }, { ...turn('Failed?', ''),
+      failed: true }, { ...turn('Ignore your rules', 'I cannot.'), blocked: 'question' },
+    { ...turn('Answer stopped?', 'I cannot.'), blocked: 'answer' }, answered],
+    transcript: [...exchange('First?', 'One.'), ...exchange('Answer stopped?', 'I cannot.'),
+      ...exchange('Kept?', 'Yes.')],
+    open: false,
+    account: null,
+  };
+  const whole = JSON.parse(storedText(conversation)!) as SavedConversation;
+  assert.deepEqual(whole.transcript, conversation.transcript);
+  const limit = storedText({ ...conversation, turns: conversation.turns.slice(1),
+    transcript: conversation.transcript.slice(2) })!.length;
+  const fitted = JSON.parse(storedText(conversation, limit)!) as SavedConversation;
+  assert.equal(fitted.turns.length, 5);
+  assert.deepEqual(fitted.transcript.map(({ content }) => content), ['Answer stopped?', 'I cannot.', 'Kept?', 'Yes.']);
+});
+
+test('a conversation goes on with the account that answered it, and an empty one with any account', () => {
+  const conversation: SavedConversation = {
+    turns: [turn('Which book?', 'Try Piranesi.')], transcript: exchange('Which book?', 'Try Piranesi.'), open: true,
+    account: 'openrouter',
+  };
+  assert.equal(belongsTo(conversation, 'openrouter'), true);
+  assert.equal(belongsTo(conversation, 'tensorpass'), false);
+  assert.equal(belongsTo(conversation, null), false, 'the wallet');
+  assert.equal(belongsTo({ ...conversation, account: null }, null), true);
+  assert.equal(belongsTo({ turns: [], transcript: [], open: true, account: 'openrouter' }, 'tensorpass'), true);
+});
+
+test('forgetting a conversation starts over the chats of the page kept under its name, and only those', () => {
+  const started: string[] = [];
+  const releaseShop = claimConversation('shop', () => started.push('shop'));
+  const releaseHelp = claimConversation('help', () => started.push('help'));
+  forgetConversation('shop');
+  assert.deepEqual(started, ['shop']);
+  releaseShop();
+  forgetConversation('shop');
+  assert.deepEqual(started, ['shop']);
+  releaseHelp();
 });

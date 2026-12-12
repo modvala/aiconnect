@@ -4,11 +4,11 @@
 // announce each change with an `aiconnect-toggle` event, whose `restored` is true when a chat kept under `persist`
 // opens again because the visitor left it open on the page before. `persist="<name>"` keeps the conversation for the
 // rest of the tab's visit, so the chat of the next page with the same name takes it back. A new name mounts the chat
-// again, under that name.
+// again, under that name, and `forget()` forgets the conversation and starts the chat over.
 
 import type { ComponentType } from 'react';
 import type { ToolSource } from '@tensorpass/aiconnect';
-import { AiChatInline, AiChatPage, AiChatPanel, AiChatPopup } from '@tensorpass/aiconnect-react';
+import { AiChatInline, AiChatPage, AiChatPanel, AiChatPopup, forgetConversation } from '@tensorpass/aiconnect-react';
 import type { AiChatPanelProps } from '@tensorpass/aiconnect-react';
 import { moduleProps, persistOf, SHARED_ATTRIBUTES } from './moduleAttributes.ts';
 import { ModuleElement } from './ModuleElement.tsx';
@@ -36,6 +36,15 @@ export class ChatElement extends ModuleElement {
 
   hide(): void {
     this.open = false;
+  }
+
+  // Forgets the conversation kept under `persist` and starts the chat over, as a page does when its visitor signs out
+  // of the site's own account, so the next person at that computer does not see it.
+  forget(): void {
+    const name = persistOf(this);
+    if (name) {
+      forgetConversation(name);
+    }
   }
 
   #openChange = (open: boolean, { restored }: { restored: boolean }): void => {

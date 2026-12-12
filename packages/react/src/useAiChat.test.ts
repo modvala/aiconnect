@@ -58,7 +58,7 @@ const providerStandIn = 'export function useAiConnect() { return globalThis.aiCh
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/useAiChat.ts')) {
+    if (context.parentURL?.endsWith('/useAiChat.ts') || context.parentURL?.endsWith('/useKeptConversation.ts')) {
       if (specifier === 'react') {
         return { url: `data:text/javascript,${encodeURIComponent(reactStandIn)}`, shortCircuit: true };
       }
@@ -360,8 +360,9 @@ function useRenderedChat(options: UseAiChatOptions) {
 // Lets the settled state the effects wait for arrive.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-// The cells after the hook's own: the name the conversation is kept under, then whether the page took it back.
-const restoredCell = 8;
+// The cells after the hook's own: the name the conversation is kept under, whether the page settled which AI
+// answers it, the latest values of the hook, then whether the page took the conversation back.
+const restoredCell = 10;
 const turnsCell = 4;
 
 const PIRANESI = 'https://books.example/piranesi';
@@ -369,6 +370,7 @@ const PIRANESI = 'https://books.example/piranesi';
 // What an earlier page of the shop kept: one question, answered after a search that gave the book's address.
 const keptShop = JSON.stringify({
   format: 1,
+  account: null,
   open: true,
   turns: [{ question: 'Which book?', answer: `Try [Piranesi](${PIRANESI}).`, tools: [] }],
   transcript: [
@@ -463,4 +465,45 @@ test('a chat keeps its conversation under the name it started with, and reports 
   await settle();
   assert.deepEqual([...tab.keys()], ['aiconnect:chat:shop']);
   assert.ok(errors.mock.calls.some(({ arguments: [text] }) => /"shop", not "help"/.test(String(text))));
+});
+
+test('a conversation another account answered is forgotten in place of reaching this page\'s account', async (t) => {
+  const tab = openTab(t);
+  tab.set('aiconnect:chat:shop', keptShop);
+  const { session, requests } = bookSession('Circe.');
+  connect(session, { account: 'openrouter' });
+  const options = { system: 'You answer about books.', persist: 'shop' };
+  useRenderedChat(options);
+  await settle();
+  const chat = useRenderedChat(options);
+  await settle();
+  assert.equal(tab.size, 0);
+  assert.deepEqual(cells.values[turnsCell], []);
+  assert.equal(cells.values[restoredCell], false);
+  await chat.send('A book?');
+  assert.deepEqual(requests[0].messages.filter(({ role }) => role === 'user').map(({ content }) => content),
+    ['A book?']);
+  useRenderedChat(options);
+  await settle();
+  assert.equal((JSON.parse(tab.get('aiconnect:chat:shop')!) as { account: string }).account, 'openrouter');
+});
+
+test('a site that forgets the conversation at its own sign out starts the chat over and keeps nothing', async (t) => {
+  const tab = openTab(t);
+  const { forgetConversation } = await import('./savedConversation.ts');
+  const { session } = bookSession('Try Piranesi.');
+  connect(session);
+  const options = { system: 'You answer about books.', persist: 'shop' };
+  const chat = useRenderedChat(options);
+  await settle();
+  await chat.send('Which book next?');
+  useRenderedChat(options);
+  await settle();
+  assert.equal(tab.size, 1);
+  forgetConversation('shop');
+  useRenderedChat(options);
+  await settle();
+  assert.equal(tab.size, 0);
+  assert.deepEqual(cells.values[turnsCell], []);
+  assert.deepEqual((cells.values[0] as { current: ChatMessage[] }).current.map(({ role }) => role), ['system']);
 });
